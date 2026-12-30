@@ -1,0 +1,9 @@
+{
+  "name": "구도잡이 · AI 구도 카메라",
+  "short_name": "구도잡이",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#0b0b0d",
+  "theme_color": "#0b0b0d",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

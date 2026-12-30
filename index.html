@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#0b0b0d">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg">
+<title>구도잡이 · AI 구도 카메라</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <header class="top">
+    <button id="btnTorch" class="icon" title="플래시">⚡︎</button>
+    <button id="btnRatio" class="pill">4:3</button>
+    <button id="btnMore" class="icon" title="사진 불러오기">⋯</button>
+  </header>
+
+  <main id="stage">
+    <div id="frame">
+      <video id="video" playsinline muted autoplay></video>
+      <img id="still" alt="" hidden>
+      <canvas id="overlay"></canvas>
+      <div id="toast" hidden></div>
+      <div id="advice" hidden><b>종합</b><p></p></div>
+      <div id="status" hidden><span class="spin"></span><span class="txt">분석 중…</span></div>
+      <div id="zoomChip" hidden><span>✓</span> <b></b><button id="zoomChipX">✕</button></div>
+      <div id="zooms"></div>
+      <div id="empty" hidden>
+        <p>카메라를 쓸 수 없어요.</p>
+        <p class="sub">권한을 허용하거나, 사진을 불러와서 구도를 분석해 보세요.</p>
+        <button id="btnPick2" class="primary">사진 불러오기</button>
+      </div>
+    </div>
+    <div id="legend"><span class="l1"></span>화면 구성 <span class="l2"></span>피사체 배치</div>
+  </main>
+
+  <footer class="bottom">
+    <div class="side">
+      <button id="btnGuideOpt" class="tool"><i>▭</i><span>가이드 옵션</span></button>
+      <button id="btnGrid" class="tool"><i>#</i><span>구도</span></button>
+    </div>
+    <button id="shutter" aria-label="촬영"></button>
+    <div class="side box">
+      <button id="btnTools" class="tool"><i>▦</i><span>도구</span><em id="toolBadge" hidden>1</em></button>
+      <button id="btnGuide" class="tool on"><i class="sun">✺</i><span>가이드</span></button>
+    </div>
+  </footer>
+  <nav class="tabs">
+    <button id="tabFilter">필터</button>
+    <button id="tabReview">AI 리뷰</button>
+  </nav>
+</div>
+
+<!-- guide options sheet -->
+<div id="sheetGuide" class="sheet" hidden>
+  <h3>가이드 옵션</h3>
+  <label><input type="checkbox" id="optBoxes" checked> 피사체 박스 표시</label>
+  <label><input type="checkbox" id="optLines" checked> 구도 선 표시</label>
+  <label><input type="checkbox" id="optAdvice" checked> 조언 문구 표시</label>
+  <label><input type="checkbox" id="optAuto" checked> 실시간 자동 분석</label>
+  <h4>구도 고정</h4>
+  <div class="chips" id="compChips"></div>
+  <button class="close">닫기</button>
+</div>
+
+<!-- tools sheet -->
+<div id="sheetTools" class="sheet" hidden>
+  <h3>도구</h3>
+  <button class="row" id="toolLevel">수평계 <small>기울기 표시</small></button>
+  <button class="row" id="toolTimer">타이머 <small id="timerVal">끔</small></button>
+  <button class="row" id="toolPick">사진 불러와 분석</button>
+  <button class="row" id="toolFlip">전면/후면 카메라 전환</button>
+  <button class="close">닫기</button>
+</div>
+
+<!-- filter sheet -->
+<div id="sheetFilter" class="sheet" hidden>
+  <h3>필터</h3>
+  <div class="chips" id="filterChips"></div>
+  <button class="close">닫기</button>
+</div>
+
+<!-- result / review -->
+<div id="result" hidden>
+  <div class="rwrap">
+    <canvas id="resultCanvas"></canvas>
+    <div class="meta">
+      <div><small>CAMERA</small><b id="mCam">-</b></div>
+      <div><small>COMPOSITION</small><b id="mComp">-</b></div>
+      <div><small>FILTER</small><b id="mFilter">Original</b></div>
+    </div>
+    <div class="score"><b id="mScore">-</b><span id="mReview"></span></div>
+    <div class="ractions">
+      <button id="rLines" class="ghost">구도 선 끄기</button>
+      <button id="rSave" class="primary">저장</button>
+      <button id="rClose" class="ghost">닫기</button>
+    </div>
+  </div>
+</div>
+
+<div id="gallery" hidden>
+  <header><h3>AI 리뷰</h3><button id="gClose">닫기</button></header>
+  <div id="gList"></div>
+</div>
+
+<input type="file" id="file" accept="image/*" hidden>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<script src="compose.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
