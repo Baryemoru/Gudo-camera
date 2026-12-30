@@ -7,8 +7,9 @@
   const S = {
     stream: null, track: null, facing: 'environment', hwZoom: null,
     zoom: 1, ratio: '4:3', guide: true, grid: false, filter: 'Original', timer: 0, level: false, tilt: 0,
+    pitch: null, hasOrient: false, useSensor: true, sensorState: 'unknown', wasAligned: false,
     mode: 'camera', model: null, busy: false, last: null, lock: null, chipDismissed: null,
-    opt: { boxes: true, lines: true, advice: true, auto: true },
+    opt: { boxes: true, lines: true, advice: true, auto: true, guideVec: true },
   };
   const RATIOS = { '4:3': [3, 4, ''], '1:1': [1, 1, 'r11'], '16:9': [9, 16, 'r169'] };
   const FILTERS = {
@@ -150,14 +151,22 @@
     chip.hidden = !showChip; $('zooms').hidden = !!showChip;
     if (showChip) chip.querySelector('b').textContent = a.zoom.zoom + 'x';
     $('toolBadge').hidden = !(g && a.zoom);
-    if (g && a.aligned) toast('맞았어요 · 촬영 버튼을 눌러주세요', 1500);
+    // celebrate the moment the shot locks in (false -> true only), not on every analysis tick
+    const aligned = !!(g && a.aligned && ((a.sub && a.sub.length) || a.comp === 'horizon'));
+    if (aligned && !S.wasAligned) {
+      toast('좋아요! 지금 찍어 보세요', 1800);
+      if (typeof navigator.vibrate === 'function') { try { navigator.vibrate(25); } catch (e) {} }
+    }
+    S.wasAligned = aligned;
     $('btnGuide').classList.toggle('on', S.guide); $('btnGuide').classList.toggle('off', !S.guide);
     $('legend').style.visibility = g ? 'visible' : 'hidden';
+    updateSensorUi();
   }
 
   // ---------- drawing ----------
   let drawnDz = null;
-  function draw() {
+  function draw(tms) {
+    const t = typeof tms === 'number' ? tms : performance.now();
     const dzNow = digitalZoom();
     if (dzNow !== drawnDz) { drawnDz = dzNow; applyVisualZoom(); } // keep the zoomed picture in step with S.zoom
     const dpr = window.devicePixelRatio || 1; const W = frame.clientWidth, H = frame.clientHeight;
@@ -166,11 +175,18 @@
     if (S.grid) drawLines(octx, W, H, [[1 / 3, 0, 1 / 3, 1], [2 / 3, 0, 2 / 3, 1], [0, 1 / 3, 1, 1 / 3], [0, 2 / 3, 1, 2 / 3]], 'rgba(255,255,255,.45)', 1);
     if (S.level) drawLevel(W, H);
     const a = S.last;
-    if (S.guide && a) {
-      if (S.opt.lines) drawLines(octx, W, H, a.lines, '#ff8a2a', 2);
-      if (S.opt.boxes) drawBoxes(octx, W, H, a.sub, a.aligned);
-      a.targets.forEach(t => { octx.strokeStyle = '#ffc83a'; octx.lineWidth = 1.5; cross(octx, t[0] * W, t[1] * H, 7); });
-      if (a.aligned) brackets(W, H, '#2fd36b');
+    if (S.guide) {
+      if (a) {
+        if (S.opt.lines) drawLines(octx, W, H, a.lines, '#ff8a2a', 2);
+        if (S.opt.boxes) drawBoxes(octx, W, H, a.sub, a.aligned);
+        if (S.opt.guideVec) drawAngleGuide(W, H, a, t);
+        else a.targets.forEach(tg => { octx.strokeStyle = GOLD; octx.lineWidth = 1.5; cross(octx, tg[0] * W, tg[1] * H, 7); });
+        if (a.aligned) brackets(W, H, GREEN);
+      }
+      if (S.opt.guideVec && S.useSensor && S.hasOrient) {
+        if (!S.level) drawRollGuide(W, H, t);
+        drawPitchGauge(W, H, a, t);
+      }
     }
     requestAnimationFrame(draw);
   }
@@ -201,6 +217,279 @@
     octx.save(); octx.translate(W / 2, H / 2); octx.rotate(ang);
     octx.strokeStyle = ok ? '#2fd36b' : '#fff'; octx.lineWidth = 2;
     octx.beginPath(); octx.moveTo(-W * 0.2, 0); octx.lineTo(-20, 0); octx.moveTo(20, 0); octx.lineTo(W * 0.2, 0); octx.stroke();
+    octx.restore();
+  }
+
+  // ---------- angle guide (추천 각도 유인) ----------
+  const FOOD = new Set(['cup', 'bowl', 'wine glass', 'bottle', 'cake', 'donut', 'sandwich', 'pizza', 'hot dog', 'fork', 'knife', 'spoon']);
+  const GFONT = '-apple-system,"Apple SD Gothic Neo","Noto Sans CJK KR","Malgun Gothic",sans-serif';
+  const GOLD = '#ffc83a', GREEN = '#2fd36b';
+
+  // Camera pitch (elevation of the phone, beta): 0 = flat facing up (camera straight down), 90 = upright (camera level).
+  function pitchTarget(a) {
+    if (!a || !a.sub || !a.sub.length) return { lo: 85, hi: 95, label: '수평' };
+    const c = a.sub[0].cls;
+    if (c === 'person') return { lo: 80, hi: 100, label: '인물' };
+    if (FOOD.has(c)) return { lo: 45, hi: 65, label: '음식' };
+    return { lo: 60, hi: 100, label: '일반' };
+  }
+  function mainTarget(a) {
+    if (!a || !a.sub || !a.sub.length || !a.targets || !a.targets.length) return null;
+    const s = a.sub[0], cx = s.x + s.w / 2, cy = s.y + s.h / 2;
+    let best = a.targets[0], bd = Infinity;
+    a.targets.forEach(t => { const d = Math.hypot(t[0] - cx, t[1] - cy); if (d < bd) { bd = d; best = t; } });
+    return { t: best, cx, cy };
+  }
+  // direction the CAMERA has to move: (cx - tx, cy - ty) in frame fractions, same sign convention as tipFor
+  function dirWord(dx, dy, mag) {
+    let h = '', v = '';
+    for (const th of [0.05, 0.02]) {
+      h = Math.abs(dx) >= th ? (dx > 0 ? '오른쪽' : '왼쪽') : '';
+      v = Math.abs(dy) >= th ? (dy > 0 ? '아래' : '위') : '';
+      if (h || v) break;
+    }
+    if (h && v) return `${h} ${v}로` + (mag > 0.2 ? '' : ' 살짝');
+    if (h) return `${h}으로` + (Math.abs(dx) > 0.16 ? '' : ' 살짝');
+    if (v) return `${v}로` + (Math.abs(dy) > 0.16 ? '' : ' 살짝');
+    return '';
+  }
+  function pill(c, cx, cy, text, color, o) {
+    o = o || {};
+    const size = o.size || 12.5, padX = o.padX || 11, ph = o.h || 25, W = o.W || 9999;
+    c.save();
+    c.font = '700 ' + size + 'px ' + GFONT;
+    const tw = c.measureText(text).width, pw = tw + padX * 2;
+    const x = Math.max(6, Math.min(W - pw - 6, cx - pw / 2));
+    const y = cy - ph / 2;
+    c.fillStyle = 'rgba(10,10,12,.74)';
+    round(c, x, y, pw, ph, ph / 2); c.fill();
+    if (o.stroke) { c.strokeStyle = o.stroke; c.lineWidth = 1.4; round(c, x, y, pw, ph, ph / 2); c.stroke(); }
+    c.fillStyle = color || '#fff'; c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.fillText(text, x + pw / 2, y + ph / 2 + 0.5);
+    c.restore();
+    return { x, y, w: pw, h: ph };
+  }
+  function chevron(c, x, y, ang, size, color) {
+    c.save(); c.translate(x, y); c.rotate(ang);
+    c.lineCap = 'round'; c.lineJoin = 'round';
+    c.strokeStyle = 'rgba(0,0,0,.55)'; c.lineWidth = size * 0.32 + 3.5;
+    c.beginPath(); c.moveTo(-size * 0.36, -size * 0.62); c.lineTo(size * 0.45, 0); c.lineTo(-size * 0.36, size * 0.62); c.stroke();
+    c.strokeStyle = color; c.lineWidth = size * 0.32;
+    c.beginPath(); c.moveTo(-size * 0.36, -size * 0.62); c.lineTo(size * 0.45, 0); c.lineTo(-size * 0.36, size * 0.62); c.stroke();
+    c.restore();
+  }
+  function edgeHit(W, H, ux, uy, ins) {
+    const cx = W / 2, cy = H / 2;
+    const tx = ux > 1e-6 ? (W - ins.r - cx) / ux : ux < -1e-6 ? (ins.l - cx) / ux : Infinity;
+    const ty = uy > 1e-6 ? (H - ins.b - cy) / uy : uy < -1e-6 ? (ins.t - cy) / uy : Infinity;
+    const k = Math.min(tx, ty);
+    return [cx + ux * k, cy + uy * k];
+  }
+  function lockBadge(x, y) {
+    octx.save(); octx.fillStyle = GREEN;
+    octx.beginPath(); octx.arc(x, y, 10, 0, Math.PI * 2); octx.fill();
+    octx.strokeStyle = '#06210f'; octx.lineWidth = 2.4; octx.lineCap = 'round'; octx.lineJoin = 'round';
+    octx.beginPath(); octx.moveTo(x - 4.2, y + 0.4); octx.lineTo(x - 1.2, y + 3.4); octx.lineTo(x + 4.4, y - 3.2); octx.stroke();
+    octx.restore();
+  }
+  // bouncing edge chevron pointing in the camera-move direction (px, py in pixels) + label pill inside the frame
+  function drawDirArrow(W, H, px, py, label, col, t) {
+    const m = Math.hypot(px, py); if (m < 1e-6) return;
+    const ux = px / m, uy = py / m;
+    const ins = { l: 30, r: 36, t: 60, b: 112 };
+    const e = edgeHit(W, H, ux, uy, ins);
+    const bob = (Math.sin(t / 200) + 1) / 2;
+    chevron(octx, e[0] + ux * bob * 5, e[1] + uy * bob * 5, Math.atan2(uy, ux), 20, col);
+    octx.save(); octx.font = '700 12.5px ' + GFONT;
+    const pw = octx.measureText(label).width + 22; octx.restore();
+    let pcx;
+    if (Math.abs(ux) < 0.3) {
+      const rgt = e[0] + 16 + pw / 2;
+      pcx = rgt + pw / 2 <= W - 4 ? rgt : e[0] - 16 - pw / 2;
+    } else pcx = e[0] > W / 2 ? e[0] - 16 - pw / 2 : e[0] + 16 + pw / 2;
+    pill(octx, pcx, e[1], label, col, { W, stroke: col === GREEN ? 'rgba(47,211,107,.7)' : 'rgba(255,200,58,.55)' });
+  }
+  function drawHorizonGuide(W, H, a, posOk, t) {
+    const T3 = [1 / 3, 2 / 3];
+    const tt = Math.abs(a.horizon - T3[0]) <= Math.abs(a.horizon - T3[1]) ? T3[0] : T3[1];
+    const hy = a.horizon * H, ty = tt * H, cx = W * 0.5;
+    const col = posOk ? GREEN : GOLD;
+    octx.save();
+    // the horizon as the camera sees it now
+    octx.strokeStyle = posOk ? GREEN : 'rgba(255,255,255,.92)';
+    octx.lineWidth = 1.6; octx.setLineDash([7, 5]); octx.globalAlpha = .95;
+    octx.beginPath(); octx.moveTo(10, hy); octx.lineTo(W - 26, hy); octx.stroke();
+    octx.setLineDash([]);
+    octx.font = '600 10.5px ' + GFONT; octx.textAlign = 'left'; octx.textBaseline = 'middle';
+    const tw = octx.measureText('수평선').width + 12;
+    octx.fillStyle = 'rgba(10,10,12,.66)'; round(octx, 10, hy - 23, tw, 17, 8); octx.fill();
+    octx.fillStyle = posOk ? GREEN : '#fff'; octx.fillText('수평선', 16, hy - 14);
+    // the third line the horizon should sit on (pulsing gold until it gets there)
+    const pulse = (Math.sin(t / 220) + 1) / 2;
+    octx.strokeStyle = col; octx.globalAlpha = posOk ? .95 : .55 + pulse * .45;
+    octx.lineWidth = 2.4;
+    octx.beginPath(); octx.moveTo(0, ty); octx.lineTo(W, ty); octx.stroke();
+    octx.globalAlpha = 1;
+    // pull line from the horizon up/down to the third line
+    const vy = ty - hy;
+    if (!posOk && Math.abs(vy) > 8) {
+      octx.strokeStyle = col; octx.lineWidth = 1.8; octx.setLineDash([2, 7]); octx.lineCap = 'round';
+      octx.lineDashOffset = -(t / 40) % 9;
+      octx.beginPath(); octx.moveTo(cx, hy + Math.sign(vy) * 5); octx.lineTo(cx, ty - Math.sign(vy) * 5); octx.stroke();
+      octx.setLineDash([]);
+      [hy, ty].forEach(yy => { octx.beginPath(); octx.moveTo(cx - 8, yy); octx.lineTo(cx + 8, yy); octx.stroke(); });
+      const k = (t % 1000) / 1000;
+      octx.fillStyle = '#fff'; octx.beginPath(); octx.arc(cx, hy + vy * k, 3.4, 0, Math.PI * 2); octx.fill();
+      octx.strokeStyle = col; octx.lineWidth = 1.5; octx.beginPath(); octx.arc(cx, hy + vy * k, 5.5, 0, Math.PI * 2); octx.stroke();
+    }
+    // target ring sitting on the third line
+    const r = 15 + (posOk ? 0 : Math.sin(t / 190) * 2.5);
+    octx.strokeStyle = col; octx.lineWidth = 2.4;
+    octx.beginPath(); octx.arc(cx, ty, r, 0, Math.PI * 2); octx.stroke();
+    if (!posOk) {
+      const ph = (t % 1500) / 1500;
+      octx.globalAlpha = (1 - ph) * .55; octx.lineWidth = 2;
+      octx.beginPath(); octx.arc(cx, ty, 17 + ph * 20, 0, Math.PI * 2); octx.stroke(); octx.globalAlpha = 1;
+    }
+    octx.restore();
+    if (posOk) lockBadge(cx + r * 0.72, ty - r * 0.72);
+  }
+  function drawAngleGuide(W, H, a, t) {
+    const hasContent = (a.sub && a.sub.length) || (a.comp === 'horizon' && a.horizon != null);
+    const posOk = a.err < 0.07 && hasContent;
+    const col = posOk ? GREEN : GOLD;
+    const nt = mainTarget(a);
+    const prim = nt ? nt.t : null;
+
+    if (a.comp === 'horizon' && a.horizon != null) drawHorizonGuide(W, H, a, posOk, t);
+
+    // target rings
+    const rings = a.targets.length ? a.targets : (a.comp === 'vanish' && !a.sub.length ? [[0.5, 0.5]] : []);
+    rings.forEach(tg => {
+      const isP = tg === prim || (a.comp === 'vanish' && !a.sub.length);
+      const x = tg[0] * W, y = tg[1] * H;
+      const base = isP ? 21 : 13;
+      const r = base + (isP && !posOk ? Math.sin(t / 190) * 2.5 : 0);
+      octx.save();
+      octx.strokeStyle = col;
+      if (isP && !posOk) { // soft outward ripple
+        const ph = (t % 1500) / 1500;
+        octx.globalAlpha = (1 - ph) * 0.6; octx.lineWidth = 2;
+        octx.beginPath(); octx.arc(x, y, base + 2 + ph * 20, 0, Math.PI * 2); octx.stroke();
+      }
+      octx.globalAlpha = isP ? 0.22 : 0.14; octx.lineWidth = isP ? 7 : 5;
+      octx.beginPath(); octx.arc(x, y, r, 0, Math.PI * 2); octx.stroke();
+      octx.globalAlpha = 1; octx.lineWidth = isP ? 2.6 : 1.8;
+      octx.beginPath(); octx.arc(x, y, r, 0, Math.PI * 2); octx.stroke();
+      octx.fillStyle = col;
+      octx.beginPath(); octx.arc(x, y, isP ? 2.6 : 2, 0, Math.PI * 2); octx.fill();
+      octx.globalAlpha = .85; octx.lineWidth = 1.8; octx.lineCap = 'round';
+      for (let k = 0; k < 4; k++) {
+        const an = k * Math.PI / 2, c = Math.cos(an), s = Math.sin(an);
+        octx.beginPath(); octx.moveTo(x + c * (r + 3), y + s * (r + 3)); octx.lineTo(x + c * (r + 8), y + s * (r + 8)); octx.stroke();
+      }
+      octx.restore();
+      if (isP && posOk) lockBadge(x + r * 0.72, y - r * 0.72);
+    });
+
+    // dotted guide line: subject centre -> target ring, with a dot travelling toward the ring
+    if (nt && !posOk) {
+      const sx = nt.cx * W, sy = nt.cy * H, tx = nt.t[0] * W, ty = nt.t[1] * H;
+      const vx = tx - sx, vy = ty - sy, len = Math.hypot(vx, vy);
+      if (len > 30) {
+        const ux = vx / len, uy = vy / len;
+        octx.save();
+        octx.strokeStyle = col; octx.lineWidth = 1.7; octx.setLineDash([1.5, 7]); octx.lineCap = 'round';
+        octx.lineDashOffset = -(t / 40) % 8.5; octx.globalAlpha = .95;
+        octx.beginPath(); octx.moveTo(sx + ux * 14, sy + uy * 14); octx.lineTo(tx - ux * 15, ty - uy * 15); octx.stroke();
+        octx.setLineDash([]);
+        const k = (t % 1000) / 1000;
+        octx.fillStyle = '#fff'; octx.beginPath(); octx.arc(sx + vx * k, sy + vy * k, 3.2, 0, Math.PI * 2); octx.fill();
+        octx.strokeStyle = col; octx.lineWidth = 1.5; octx.beginPath(); octx.arc(sx + vx * k, sy + vy * k, 5.4, 0, Math.PI * 2); octx.stroke();
+        // subject "ball" the ring pulls in
+        octx.fillStyle = 'rgba(10,10,12,.5)'; octx.beginPath(); octx.arc(sx, sy, 7.5, 0, Math.PI * 2); octx.fill();
+        octx.strokeStyle = '#fff'; octx.lineWidth = 2.2; octx.beginPath(); octx.arc(sx, sy, 7.5, 0, Math.PI * 2); octx.stroke();
+        octx.restore();
+      }
+    }
+
+    // edge arrow + Korean label telling which way to move the camera
+    if (nt) {
+      if (!posOk) {
+        const dx = nt.cx - nt.t[0], dy = nt.cy - nt.t[1];
+        const w = dirWord(dx, dy, Math.hypot(dx, dy));
+        let label = w;
+        if (a.zoom) label += (label ? ' · ' : '') + a.zoom.zoom + 'x 줌';
+        if (w) drawDirArrow(W, H, dx * W, dy * H, label, col, t);
+        else if (a.zoom) pill(octx, nt.t[0] * W, Math.min(H - 30, nt.t[1] * H + 42), a.zoom.zoom + 'x 줌', col, { W });
+      }
+      // when the position is locked but a zoom is still suggested, the existing zoom chip below the frame shows it
+    } else if (a.comp === 'horizon' && a.horizon != null && !posOk) {
+      const T3 = [1 / 3, 2 / 3];
+      const tt = Math.abs(a.horizon - T3[0]) <= Math.abs(a.horizon - T3[1]) ? T3[0] : T3[1];
+      const dy = a.horizon - tt;
+      const w = dirWord(0, dy, Math.abs(dy));
+      if (w) drawDirArrow(W, H, 0, dy * H, '수평선 ' + w, col, t);
+    }
+  }
+  // subtle roll guidance: tilted bar snaps onto a thin green horizon line when |tilt| < 2°
+  function drawRollGuide(W, H, t) {
+    const tilt = S.tilt || 0, ok = Math.abs(tilt) < 2, cx = W / 2, cy = H * 0.5;
+    const col = ok ? GREEN : 'rgba(255,255,255,.95)';
+    octx.save();
+    octx.strokeStyle = 'rgba(47,211,107,.5)'; octx.lineWidth = 1.2;
+    octx.beginPath(); octx.moveTo(cx - W * 0.21, cy); octx.lineTo(cx - 24, cy); octx.moveTo(cx + 24, cy); octx.lineTo(cx + W * 0.21, cy); octx.stroke();
+    octx.translate(cx, cy); octx.rotate(tilt * Math.PI / 180);
+    octx.lineCap = 'round';
+    octx.strokeStyle = 'rgba(0,0,0,.45)'; octx.lineWidth = 5.2;
+    octx.beginPath(); octx.moveTo(-W * 0.15, 0); octx.lineTo(-14, 0); octx.moveTo(14, 0); octx.lineTo(W * 0.15, 0); octx.stroke();
+    octx.strokeStyle = col; octx.lineWidth = 2.6;
+    octx.beginPath(); octx.moveTo(-W * 0.15, 0); octx.lineTo(-14, 0); octx.moveTo(14, 0); octx.lineTo(W * 0.15, 0); octx.stroke();
+    octx.restore();
+    if (!ok) {
+      const txt = '↺ 왼쪽으로 살짝 · 수평 ' + Math.round(Math.abs(tilt)) + '°';
+      pill(octx, cx, cy - 34, tilt > 0 ? txt : txt.replace('↺ 왼쪽', '↻ 오른쪽'), '#fff', { W, size: 11.5, h: 23 });
+    }
+  }
+  // thin vertical pitch gauge on the right edge: recommended band + current phone angle dot
+  function drawPitchGauge(W, H, a, t) {
+    if (S.pitch == null) return;
+    const tg = pitchTarget(a);
+    const pitch = Math.max(0, Math.min(180, S.pitch));
+    const P_MIN = 0, P_MAX = 130;
+    const x = W - 15, bw = 5, top = H * 0.17, bot = H * 0.71; // stays above the advice box (#advice bottom:128px)
+    const yOf = v => bot - (Math.max(P_MIN, Math.min(P_MAX, v)) - P_MIN) / (P_MAX - P_MIN) * (bot - top);
+    const inBand = pitch >= tg.lo && pitch <= tg.hi;
+    const col = inBand ? GREEN : GOLD;
+    octx.save();
+    octx.fillStyle = 'rgba(0,0,0,.35)';
+    round(octx, x - bw / 2 - 4, top - 10, bw + 8, bot - top + 20, 8); octx.fill();
+    octx.fillStyle = 'rgba(255,255,255,.22)';
+    round(octx, x - bw / 2, top, bw, bot - top, bw / 2); octx.fill();
+    const y1 = yOf(tg.hi), y2 = yOf(tg.lo);
+    octx.fillStyle = inBand ? 'rgba(47,211,107,.62)' : 'rgba(47,211,107,.42)';
+    round(octx, x - bw / 2 - 4, y1, bw + 8, Math.max(6, y2 - y1), 5); octx.fill();
+    octx.strokeStyle = 'rgba(47,211,107,.95)'; octx.lineWidth = 1.2;
+    octx.beginPath(); octx.moveTo(x - bw / 2 - 4, y1); octx.lineTo(x + bw / 2 + 4, y1); octx.moveTo(x - bw / 2 - 4, y2); octx.lineTo(x + bw / 2 + 4, y2); octx.stroke();
+    const py = yOf(pitch);
+    octx.fillStyle = col; octx.strokeStyle = 'rgba(0,0,0,.6)'; octx.lineWidth = 1.6;
+    octx.beginPath(); octx.arc(x, py, 6.5, 0, Math.PI * 2); octx.fill(); octx.stroke();
+    if (!inBand) {
+      const up = pitch < tg.lo;
+      const bob = (Math.sin(t / 200) + 1) / 2 * 3;
+      const ya = Math.max(top - 4, Math.min(bot + 4, up ? py - 15 - bob : py + 15 + bob));
+      octx.fillStyle = col; octx.strokeStyle = 'rgba(0,0,0,.5)'; octx.lineWidth = 1.2;
+      octx.beginPath();
+      if (up) { octx.moveTo(x, ya - 5); octx.lineTo(x - 5.5, ya + 4); octx.lineTo(x + 5.5, ya + 4); }
+      else { octx.moveTo(x, ya + 5); octx.lineTo(x - 5.5, ya - 4); octx.lineTo(x + 5.5, ya - 4); }
+      octx.closePath(); octx.fill(); octx.stroke();
+    }
+    octx.font = '600 10.5px ' + GFONT; octx.textAlign = 'right'; octx.textBaseline = 'middle';
+    octx.fillStyle = inBand ? GREEN : 'rgba(255,255,255,.88)';
+    octx.fillText(tg.label + ' ' + tg.lo + '–' + tg.hi + '°', x - 10, top - 4);
+    octx.font = '700 11px ' + GFONT;
+    octx.fillStyle = 'rgba(255,255,255,.92)';
+    octx.fillText(Math.round(pitch) + '°', x - 10, py + 0.5);
     octx.restore();
   }
 
@@ -249,7 +538,8 @@
     return S.mode === 'camera' ? 'Camera' : 'Photo';
   }
   function saveResult() {
-    const c = $('resultCanvas');
+    // export the clean capture (R.base, filter applied) — preview guide lines/boxes are never baked into the saved file
+    const c = R && R.base ? R.base : $('resultCanvas');
     c.toBlob(async blob => {
       const name = `gudo_${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`;
       const file = new File([blob], name, { type: 'image/jpeg' });
@@ -304,7 +594,7 @@
   $('btnMore').onclick = pickPhoto; $('btnPick2').onclick = pickPhoto; $('toolPick').onclick = () => { sheet(null); pickPhoto(); };
   $('btnGrid').onclick = () => { S.grid = !S.grid; $('btnGrid').classList.toggle('on', S.grid); };
   $('btnGuide').onclick = () => { S.guide = !S.guide; if (S.guide) analyzeNow(); updateUi(); };
-  $('btnGuideOpt').onclick = () => sheet('sheetGuide', true);
+  $('btnGuideOpt').onclick = () => { updateSensorUi(); sheet('sheetGuide', true); };
   $('btnTools').onclick = () => sheet('sheetTools', true);
   $('tabFilter').onclick = () => sheet('sheetFilter', true);
   $('tabReview').onclick = openGallery; $('gClose').onclick = () => $('gallery').hidden = true;
@@ -368,17 +658,74 @@
   });
   $('toolTimer').onclick = () => { S.timer = { 0: 3, 3: 10, 10: 0 }[S.timer]; $('timerVal').textContent = S.timer ? S.timer + '초' : '끔'; };
   $('toolFlip').onclick = () => { S.facing = S.facing === 'environment' ? 'user' : 'environment'; sheet(null); S.zoom = 1; startCamera(); };
+  // ---------- orientation sensors (roll = gamma, pitch = beta) ----------
+  let sensorWatchT = null;
+  function watchSensor() {
+    clearTimeout(sensorWatchT);
+    sensorWatchT = setTimeout(() => { if (!S.hasOrient) { S.sensorState = 'unsupported'; updateSensorUi(); } }, 1500);
+  }
+  // Ask for orientation permission (iOS 13+ needs a user gesture; call this straight from the click handler)
+  function requestSensor() {
+    const DOE = window.DeviceOrientationEvent;
+    if (typeof DOE === 'undefined') { S.sensorState = 'unsupported'; updateSensorUi(); return Promise.resolve(false); }
+    if (typeof DOE.requestPermission === 'function' && !S.hasOrient) {
+      let p; try { p = DOE.requestPermission(); } catch (e) { S.sensorState = 'denied'; updateSensorUi(); return Promise.resolve(false); }
+      return Promise.resolve(p).then(r => {
+        if (r !== 'granted') { S.sensorState = 'denied'; updateSensorUi(); return false; }
+        S.sensorState = 'granted'; S.useSensor = true; watchSensor(); updateSensorUi(); return true;
+      }).catch(() => { S.sensorState = 'denied'; updateSensorUi(); return false; });
+    }
+    S.sensorState = S.hasOrient ? 'granted' : 'unknown';
+    S.useSensor = true; watchSensor(); updateSensorUi(); return Promise.resolve(true);
+  }
+  function updateSensorUi() {
+    const DOE = window.DeviceOrientationEvent;
+    const needsTap = typeof DOE !== 'undefined' && typeof DOE.requestPermission === 'function' && !S.hasOrient && S.sensorState !== 'denied' && S.sensorState !== 'unsupported';
+    const mini = $('btnSensorMini');
+    if (mini) mini.hidden = !(needsTap && S.guide && S.opt.guideVec && S.mode === 'camera');
+    const sv = $('sensorVal');
+    if (sv) {
+      const on = S.hasOrient && S.useSensor;
+      sv.textContent = on ? '켜짐' : S.sensorState === 'denied' ? '권한 거절' : S.sensorState === 'unsupported' ? '센서 없음' : '꺼짐';
+    }
+    const bs = $('btnSensor');
+    if (bs) bs.classList.toggle('on', !!(S.hasOrient && S.useSensor && S.opt.guideVec));
+  }
   $('toolLevel').onclick = async () => {
-    if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission) { try { await DeviceOrientationEvent.requestPermission(); } catch {} }
-    S.level = !S.level; sheet(null); toast(S.level ? '수평계 켬' : '수평계 끔');
+    if (!S.level) {
+      const ok = await requestSensor();
+      if (!ok && S.sensorState === 'denied') { sheet(null); toast('각도 센서 권한이 필요해요'); return; }
+      S.level = true;
+    } else S.level = false;
+    sheet(null); toast(S.level ? '수평계 켬' : '수평계 끔'); updateSensorUi();
   };
+  $('btnSensor').onclick = async () => {
+    if (S.hasOrient && S.useSensor) { S.useSensor = false; toast('각도 센서 꺼짐'); updateSensorUi(); return; }
+    if (S.hasOrient) { S.useSensor = true; toast('각도 센서 켬'); updateSensorUi(); return; }
+    const ok = await requestSensor();
+    if (ok) toast('각도 센서 켬');
+    else if (S.sensorState === 'denied') toast('각도 센서 권한이 거절됐어요');
+    else if (S.sensorState === 'unsupported') toast('이 기기에서는 각도 센서를 쓸 수 없어요');
+  };
+  $('btnSensorMini').onclick = async () => {
+    const ok = await requestSensor();
+    if (ok) toast('각도 센서 켬');
+    else if (S.sensorState === 'denied') toast('각도 센서 권한이 거절됐어요');
+  };
+  $('optGuideVec').onchange = e => { S.opt.guideVec = e.target.checked; updateUi(); };
   window.addEventListener('deviceorientation', e => {
+    if (e.beta == null && e.gamma == null) return;
     const o = (screen.orientation && screen.orientation.angle) || 0;
-    S.tilt = o === 0 ? (e.gamma || 0) : (e.beta || 0) * (o === 90 ? -1 : 1);
+    const beta = e.beta || 0, gamma = e.gamma || 0;
+    if (o === 0) { S.tilt = gamma; S.pitch = Math.abs(beta); }
+    else if (o === 180) { S.tilt = -gamma; S.pitch = 180 - Math.abs(beta); }
+    else if (o === 90) { S.tilt = -beta; S.pitch = Math.abs(gamma); }
+    else { S.tilt = beta; S.pitch = 180 - Math.abs(gamma); }
+    if (!S.hasOrient) { S.hasOrient = true; clearTimeout(sensorWatchT); if (S.sensorState !== 'granted') S.sensorState = 'granted'; updateSensorUi(); }
   });
 
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
-  window.__gudo = { S, analyzeNow, shoot, applyZoom, zoomBounds };
+  window.__gudo = { S, analyzeNow, shoot, applyZoom, zoomBounds, updateUi, requestSensor };
   requestAnimationFrame(draw);
   loadModel().then(() => analyzeNow());
   if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) startCamera(); else $('empty').hidden = false;

@@ -13,7 +13,7 @@
 <link rel="icon" href="icon.svg">
 <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png">
 <title>구도잡이 · AI 구도 카메라</title>
-<link rel="stylesheet" href="style.css?v=4">
+<link rel="stylesheet" href="style.css?v=5">
 </head>
 <body>
 <div id="app">
@@ -31,6 +31,7 @@
       <div id="toast" hidden></div>
       <div id="advice" hidden><b>종합</b><p></p></div>
       <div id="status" hidden><span class="spin"></span><span class="txt">분석 중…</span></div>
+      <button id="btnSensorMini" hidden>각도 센서 켜기</button>
       <div id="zoomDock">
         <div id="zoomChip" hidden><span>✓</span> <b></b><button id="zoomChipX">✕</button></div>
         <div id="zooms"></div>
@@ -76,6 +77,8 @@
   <label><input type="checkbox" id="optLines" checked> 구도 선 표시</label>
   <label><input type="checkbox" id="optAdvice" checked> 조언 문구 표시</label>
   <label><input type="checkbox" id="optAuto" checked> 실시간 자동 분석</label>
+  <label><input type="checkbox" id="optGuideVec" checked> 추천 각도 유인 화살표</label>
+  <button class="row" id="btnSensor">수평·각도 센서 <small id="sensorVal">꺼짐</small></button>
   <h4>구도 고정</h4>
   <div class="chips" id="compChips"></div>
   <button class="close">닫기</button>
@@ -125,7 +128,7 @@
 
 <script src="vendor/tf.min.js"></script>
 <script src="vendor/coco-ssd.min.js"></script>
-<script src="compose.js"></script>
-<script src="app.js?v=4"></script>
+<script src="compose.js?v=5"></script>
+<script src="app.js?v=5"></script>
 </body>
 </html>

@@ -141,7 +141,7 @@
     const z = u ? zoomFor(u, o.zoom) : null;
     const aligned = err < 0.07 && !z;
     const score = Math.max(35, Math.min(98, Math.round(100 - err * 220 - (z ? 8 : 0))));
-    return { sub, comp, name: COMPS[comp], lines, targets, err, zoom: z, aligned, score, tip: tipFor(comp, sub, err, z, o.scene) };
+    return { sub, comp, name: COMPS[comp], lines, targets, err, zoom: z, aligned, score, tip: tipFor(comp, sub, err, z, o.scene), horizon: o.scene && o.scene.horizon != null ? o.scene.horizon : null };
   }
 
   function dirWord(dx, dy) {
