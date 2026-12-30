@@ -8,7 +8,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon.svg">
 <title>구도잡이 · AI 구도 카메라</title>
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=3">
 </head>
 <body>
 <div id="app">
@@ -26,8 +26,18 @@
       <div id="toast" hidden></div>
       <div id="advice" hidden><b>종합</b><p></p></div>
       <div id="status" hidden><span class="spin"></span><span class="txt">분석 중…</span></div>
-      <div id="zoomChip" hidden><span>✓</span> <b></b><button id="zoomChipX">✕</button></div>
-      <div id="zooms"></div>
+      <div id="zoomDock">
+        <div id="zoomChip" hidden><span>✓</span> <b></b><button id="zoomChipX">✕</button></div>
+        <div id="zooms"></div>
+        <div id="zoomBar">
+          <span id="zoomReadout" aria-live="polite">1x</span>
+          <button id="zoomMinus" class="znudge" aria-label="줌 0.1배 줄이기">−</button>
+          <div id="zoomRange" role="slider" aria-label="줌 (0.1배 단위)" tabindex="0" aria-valuemin="1" aria-valuemax="5" aria-valuenow="1">
+            <div class="ztrack"></div><div class="zfill"></div><div class="zthumb"></div>
+          </div>
+          <button id="zoomPlus" class="znudge" aria-label="줌 0.1배 늘리기">+</button>
+        </div>
+      </div>
       <div id="empty" hidden>
         <p>카메라를 쓸 수 없어요.</p>
         <p class="sub">권한을 허용하거나, 사진을 불러와서 구도를 분석해 보세요.</p>
@@ -111,6 +121,6 @@
 <script src="vendor/tf.min.js"></script>
 <script src="vendor/coco-ssd.min.js"></script>
 <script src="compose.js"></script>
-<script src="app.js"></script>
+<script src="app.js?v=3"></script>
 </body>
 </html>

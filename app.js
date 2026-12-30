@@ -16,6 +16,7 @@
     Mono: 'grayscale(1) contrast(1.1)', Film: 'contrast(.92) saturate(.85) sepia(.15) brightness(1.05)', Vivid: 'saturate(1.45) contrast(1.08)',
   };
   const ZOOMS = [0.5, 1, 2, 5];
+  const ZOOM_MIN = 0.5, ZOOM_MAX = 5; // digital bounds; a camera's hardware zoom range may extend them
 
   // ---------- camera ----------
   async function startCamera() {
@@ -23,6 +24,7 @@
     try {
       if (S.mode === 'photo') return;
       S.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: S.facing, width: { ideal: 1920 }, height: { ideal: 1440 } }, audio: false });
+      video.onloadedmetadata = () => { if (S.mode === 'camera' && S.stream) { renderZooms(); applyZoom(S.zoom); } };
       video.srcObject = S.stream; await video.play().catch(() => {});
       S.track = S.stream.getVideoTracks()[0];
       const cap = S.track.getCapabilities ? S.track.getCapabilities() : {};
@@ -36,28 +38,70 @@
   }
   function stopCamera() { if (S.stream) S.stream.getTracks().forEach(t => t.stop()); S.stream = null; S.track = null; }
 
+  // ---------- zoom (free 0.1x steps) ----------
+  const r1 = z => Math.round(z * 10) / 10;
+  const fmtZ = z => { const v = r1(z); return (Number.isInteger(v) ? String(v) : v.toFixed(1)) + 'x'; };
+  // the source area shown by object-fit: cover with no zoom, for the current ratio
+  function coverSize(sw, sh) { const [rw, rh] = RATIOS[S.ratio]; const fa = rw / rh; return sw / sh > fa ? { w: sh * fa, h: sh } : { w: sw, h: sw / fa }; }
+  // hardware zoom range when the camera has one, otherwise the digital range.
+  // digital zoom-out can reveal at most the whole source frame, and never goes below 0.5x
+  function zoomBounds() {
+    if (S.hwZoom && S.mode === 'camera') return { min: r1(S.hwZoom.min), max: r1(S.hwZoom.max) };
+    const [, sw, sh] = source();
+    let min = ZOOM_MIN;
+    if (sw && sh) {
+      const c = coverSize(sw, sh);
+      const room = Math.max(sw / c.w, sh / c.h); // >= 1
+      min = Math.max(ZOOM_MIN, Math.ceil((1 / room) * 10 - 1e-6) / 10);
+    }
+    return { min, max: ZOOM_MAX };
+  }
+  function clampZoom(z) { const b = zoomBounds(); return r1(Math.max(b.min, Math.min(b.max, z))); }
   // zoom: hardware when the camera supports it, otherwise a centre crop
   function digitalZoom() { return S.hwZoom && S.mode === 'camera' ? 1 : S.zoom; }
-  function applyZoom(z) {
-    const min = S.hwZoom && S.mode === 'camera' ? S.hwZoom.min : 1;
-    S.zoom = Math.max(min, Math.min(z, S.hwZoom && S.mode === 'camera' ? S.hwZoom.max : 5));
-    if (S.hwZoom && S.mode === 'camera') S.track.applyConstraints({ advanced: [{ zoom: S.zoom }] }).catch(() => {});
+  function applyVisualZoom() {
     const dz = digitalZoom();
-    [video, still].forEach(el => el.style.transform = `scale(${dz})${S.facing === 'user' && el === video ? ' scaleX(-1)' : ''}`);
-    [...$('zooms').children].forEach(b => b.classList.toggle('on', Math.abs(Number(b.dataset.z) - S.zoom) < 0.05));
-    const custom = [...$('zooms').children].find(b => b.dataset.custom);
-    if (!ZOOMS.some(v => Math.abs(v - S.zoom) < 0.05)) { custom.hidden = false; custom.dataset.z = S.zoom; custom.textContent = S.zoom.toFixed(1); custom.classList.add('on'); }
-    else custom.hidden = true;
+    const wide = dz < 1 ? (100 / dz) : 100; // zooming out widens the video box; cover crops it back to the frame
+    const sc = dz > 1 ? dz : 1;
+    [video, still].forEach(el => {
+      const mirror = S.facing === 'user' && el === video ? ' scaleX(-1)' : '';
+      el.style.width = wide + '%';
+      el.style.transform = `translateX(-50%) scale(${sc})${mirror}`;
+    });
+  }
+  function applyZoom(z) {
+    S.zoom = clampZoom(z);
+    if (S.hwZoom && S.mode === 'camera' && S.track) {
+      try {
+        const p = S.track.applyConstraints({ advanced: [{ zoom: S.zoom }] });
+        if (p && p.catch) p.catch(() => { if (S.hwZoom) { S.hwZoom = null; renderZooms(); applyZoom(S.zoom); } });
+      } catch (e) { S.hwZoom = null; renderZooms(); }
+    }
+    applyVisualZoom();
+    syncZoomUi();
+  }
+  function syncZoomUi() {
+    const z = S.zoom, b = zoomBounds();
+    const ro = $('zoomReadout'); ro.textContent = fmtZ(z);
+    ro.classList.toggle('live', !ZOOMS.some(v => Math.abs(v - z) < 0.05));
+    const range = $('zoomRange');
+    const t = b.max > b.min ? (z - b.min) / (b.max - b.min) : 0;
+    range.querySelector('.zfill').style.width = (t * 100) + '%';
+    range.querySelector('.zthumb').style.left = (t * 100) + '%';
+    range.setAttribute('aria-valuemin', b.min); range.setAttribute('aria-valuemax', b.max);
+    range.setAttribute('aria-valuenow', z); range.setAttribute('aria-valuetext', fmtZ(z));
+    [...$('zooms').children].forEach(btn => btn.classList.toggle('on', Math.abs(Number(btn.dataset.z) - z) < 0.05));
   }
   function renderZooms() {
     const box = $('zooms'); box.innerHTML = '';
-    const min = S.hwZoom && S.mode === 'camera' ? S.hwZoom.min : 1;
-    [...ZOOMS.filter(z => z >= min - 0.01), 'c'].forEach(z => {
-      const b = document.createElement('button');
-      if (z === 'c') { b.dataset.custom = 1; b.hidden = true; } else { b.dataset.z = z; b.textContent = z === 1 ? '1x' : String(z); }
-      b.onclick = () => { applyZoom(Number(b.dataset.z)); kick(); };
-      box.appendChild(b);
+    const b = zoomBounds();
+    ZOOMS.filter(z => z >= b.min - 0.01 && z <= b.max + 0.01).forEach(z => {
+      const btn = document.createElement('button');
+      btn.dataset.z = z; btn.textContent = fmtZ(z);
+      btn.onclick = () => { applyZoom(z); kick(); };
+      box.appendChild(btn);
     });
+    syncZoomUi();
   }
 
   // the part of the source that is visible in the frame (object-fit: cover + digital zoom)
@@ -112,7 +156,10 @@
   }
 
   // ---------- drawing ----------
+  let drawnDz = null;
   function draw() {
+    const dzNow = digitalZoom();
+    if (dzNow !== drawnDz) { drawnDz = dzNow; applyVisualZoom(); } // keep the zoomed picture in step with S.zoom
     const dpr = window.devicePixelRatio || 1; const W = frame.clientWidth, H = frame.clientHeight;
     if (overlay.width !== W * dpr || overlay.height !== H * dpr) { overlay.width = W * dpr; overlay.height = H * dpr; }
     octx.setTransform(dpr, 0, 0, dpr, 0, 0); octx.clearRect(0, 0, W, H);
@@ -246,7 +293,8 @@
 
   $('btnRatio').onclick = () => {
     const keys = Object.keys(RATIOS); S.ratio = keys[(keys.indexOf(S.ratio) + 1) % keys.length];
-    frame.className = RATIOS[S.ratio][2]; $('btnRatio').textContent = S.ratio; kick();
+    frame.className = RATIOS[S.ratio][2]; $('btnRatio').textContent = S.ratio;
+    renderZooms(); applyZoom(S.zoom); kick();
   };
   $('btnTorch').onclick = () => {
     if (!S.track || !S.torch) return toast('이 기기에서는 플래시를 켤 수 없어요');
@@ -262,6 +310,46 @@
   $('tabReview').onclick = openGallery; $('gClose').onclick = () => $('gallery').hidden = true;
   $('shutter').onclick = shoot;
   $('zoomChip').onclick = e => { if (e.target.id === 'zoomChipX') { S.chipDismissed = S.last && S.last.zoom && S.last.zoom.zoom; updateUi(); return; } if (S.last && S.last.zoom) { applyZoom(S.last.zoom.zoom); kick(); } };
+
+  // free zoom controls: drag the slider, −/+ nudges, keyboard, and two-finger pinch on the frame
+  const zr = $('zoomRange'), dock = $('zoomDock');
+  let zDrag = null;
+  function zoomFromX(clientX) {
+    const rect = zr.getBoundingClientRect(), b = zoomBounds();
+    const t = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    applyZoom(r1(b.min + t * (b.max - b.min)));
+  }
+  zr.addEventListener('pointerdown', e => {
+    e.preventDefault(); zDrag = e.pointerId; try { zr.setPointerCapture(e.pointerId); } catch {}
+    dock.classList.add('zooming'); zoomFromX(e.clientX);
+  });
+  zr.addEventListener('pointermove', e => { if (zDrag === e.pointerId) { e.preventDefault(); zoomFromX(e.clientX); } });
+  const endZDrag = e => { if (zDrag !== e.pointerId) return; zDrag = null; dock.classList.remove('zooming'); kick(); };
+  zr.addEventListener('pointerup', endZDrag); zr.addEventListener('pointercancel', endZDrag);
+  zr.addEventListener('keydown', e => {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') { e.preventDefault(); applyZoom(S.zoom - 0.1); kick(); }
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') { e.preventDefault(); applyZoom(S.zoom + 0.1); kick(); }
+  });
+  $('zoomMinus').onclick = () => { applyZoom(S.zoom - 0.1); kick(); };
+  $('zoomPlus').onclick = () => { applyZoom(S.zoom + 0.1); kick(); };
+
+  let pinch = null;
+  const touchDist = t => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  frame.addEventListener('touchstart', e => {
+    if (e.touches.length === 2 && !(e.target.closest && e.target.closest('#zoomDock'))) {
+      pinch = { d: touchDist(e.touches), z0: S.zoom }; dock.classList.add('zooming');
+    }
+  }, { passive: true });
+  frame.addEventListener('touchmove', e => {
+    if (!pinch || e.touches.length < 2) return;
+    if (e.cancelable) e.preventDefault();
+    const d = touchDist(e.touches);
+    if (pinch.d > 0) applyZoom(r1(pinch.z0 * d / pinch.d));
+  }, { passive: false });
+  const endPinch = e => { if (pinch && e.touches.length < 2) { pinch = null; dock.classList.remove('zooming'); kick(); } };
+  frame.addEventListener('touchend', endPinch); frame.addEventListener('touchcancel', endPinch);
+  ['gesturestart', 'gesturechange'].forEach(ev => frame.addEventListener(ev, e => e.preventDefault(), { passive: false }));
+
   $('rClose').onclick = () => $('result').hidden = true;
   $('rSave').onclick = saveResult;
   $('rLines').onclick = () => { R.lines = !R.lines; renderResult(); };
@@ -290,7 +378,7 @@
   });
 
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
-  window.__gudo = { S, analyzeNow, shoot };
+  window.__gudo = { S, analyzeNow, shoot, applyZoom, zoomBounds };
   requestAnimationFrame(draw);
   loadModel().then(() => analyzeNow());
   if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) startCamera(); else $('empty').hidden = false;
