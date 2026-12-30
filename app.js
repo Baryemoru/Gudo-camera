@@ -71,7 +71,7 @@
 
   // ---------- analysis ----------
   async function loadModel() {
-    try { S.model = await cocoSsd.load({ base: 'lite_mobilenet_v2' }); }
+    try { S.model = await cocoSsd.load({ base: 'lite_mobilenet_v2', modelUrl: 'vendor/model/model.json' }); }
     catch (e) { toast('AI 모델을 불러오지 못했어요 (인터넷 연결 확인)', 4000); }
   }
   async function analyzeNow() {

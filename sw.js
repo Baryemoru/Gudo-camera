@@ -1,6 +1,6 @@
 // Offline shell cache so the app opens like an installed app.
-const CACHE = 'gudo-v1';
-const FILES = ['./', 'index.html', 'style.css', 'app.js', 'compose.js', 'manifest.json', 'icon.svg'];
+const CACHE = 'gudo-v2';
+const FILES = ['./', 'index.html', 'style.css', 'app.js', 'compose.js', 'manifest.json', 'icon.svg', 'vendor/tf.min.js', 'vendor/coco-ssd.min.js', 'vendor/model/model.json'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k))))));
 self.addEventListener('fetch', e => {
